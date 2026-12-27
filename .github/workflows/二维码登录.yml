@@ -22,6 +22,14 @@ on:
         options:
           - 否
           - 是
+      publish:
+        description: "是否发布二维码 Release 直链？（入账中间层自动登录传“否”可跳过发布步骤、更快出码）"
+        required: true
+        type: choice
+        default: "是"
+        options:
+          - 是
+          - 否
 permissions:
   contents: write
 jobs:
@@ -40,6 +48,7 @@ jobs:
           cache-dependency-path: ./api/package-lock.json
 
       - name: 检查 GitHub CLI
+        if: github.event.inputs.publish != '否'
         run: |
           if ! command -v gh >/dev/null 2>&1; then
             curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg
@@ -50,8 +59,18 @@ jobs:
           fi
           gh --version
 
+      - name: 缓存依赖
+        id: cache-npm
+        uses: actions/cache@v6
+        with:
+          path: ./api/node_modules
+          key: ${{ runner.os }}-node-${{ hashFiles('./api/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-node-
+
       - name: 安装依赖
         run: npm run install
+        if: ${{ steps.cache-npm.outputs.cache-hit != 'true' }}
 
       - name: 生成二维码图片与HTML登录页
         id: gen
@@ -59,9 +78,17 @@ jobs:
         env:
           NUMBER: ${{ github.event.inputs.number }}
 
+      - name: 上报二维码到入账中间层
+        if: ${{ always() && steps.gen.outcome == 'success' }}
+        env:
+          KG_CALLBACK_TOKEN: ${{ secrets.KG_CALLBACK_TOKEN }}
+        run: |
+          node -e "const fs=require('fs');const k=JSON.parse(fs.readFileSync('qrkeys.json','utf8'));console.log('https://h5.kugou.com/apps/loginQRCode/html/index.html?qrcode='+k.keys[0])" > /tmp/kg_qr_url.txt
+          curl -fsS -m 25 -X POST "https://kg.anxay.com/api/qr/callback" -H "Content-Type: application/json" -H "X-Callback-Token: ${KG_CALLBACK_TOKEN}" --data "{\"run_id\": \"${{ github.run_id }}\", \"qr_url\": \"$(cat /tmp/kg_qr_url.txt)\"}" || echo "上报二维码失败（不影响扫码流程）"
+
       - name: 发布二维码图片直链（👈 点击即可查看，无需下载解压）
         id: publish
-        if: ${{ always() && steps.gen.outcome == 'success' }}
+        if: ${{ always() && steps.gen.outcome == 'success' && github.event.inputs.publish != '否' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -95,16 +122,8 @@ jobs:
             echo "⏳ 二维码有效期约 2 分钟，请尽快扫描"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: 上报二维码到入账中间层
-        if: ${{ always() && steps.gen.outcome == 'success' }}
-        env:
-          KG_CALLBACK_TOKEN: ${{ secrets.KG_CALLBACK_TOKEN }}
-        run: |
-          node -e "const fs=require('fs');const k=JSON.parse(fs.readFileSync('qrkeys.json','utf8'));console.log('https://h5.kugou.com/apps/loginQRCode/html/index.html?qrcode='+k.keys[0])" > /tmp/kg_qr_url.txt
-          curl -fsS -m 25 -X POST "https://kg.anxay.com/api/qr/callback" -H "Content-Type: application/json" -H "X-Callback-Token: ${KG_CALLBACK_TOKEN}" --data "{\"run_id\": \"${{ github.run_id }}\", \"qr_url\": \"$(cat /tmp/kg_qr_url.txt)\"}" || echo "上报二维码失败（不影响扫码流程）"
-
       - name: 上传二维码 HTML 页面（兜底备份）
-        if: ${{ always() && steps.gen.outcome == 'success' && steps.publish.outcome != 'success' }}
+        if: ${{ always() && steps.gen.outcome == 'success' && steps.publish.outcome != 'success' && github.event.inputs.publish != '否' }}
         uses: actions/upload-artifact@v6
         with:
           name: 二维码HTML
@@ -149,7 +168,7 @@ jobs:
             && echo "✅ 已删除远程 Tag: $TAG" || echo "ℹ️ 远程 Tag $TAG 不存在或已清理"
 
       - name: 清理旧的二维码 Release 与 Tag
-        if: ${{ always() }}
+        if: ${{ always() && github.event.inputs.publish != '否' }}
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
