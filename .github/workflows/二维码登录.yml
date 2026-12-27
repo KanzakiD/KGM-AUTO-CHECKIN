@@ -30,6 +30,10 @@ on:
         options:
           - 是
           - 否
+      qrkeys_b64:
+        description: "（入账中间层专用）预生成的 qrkeys.json 的 base64；提供后跳过本地申请二维码，直接等待扫码"
+        required: false
+        default: ""
 permissions:
   contents: write
 jobs:
@@ -48,7 +52,7 @@ jobs:
           cache-dependency-path: ./api/package-lock.json
 
       - name: 检查 GitHub CLI
-        if: github.event.inputs.publish != '否'
+        if: github.event.inputs.publish != '否' && github.event.inputs.qrkeys_b64 == ''
         run: |
           if ! command -v gh >/dev/null 2>&1; then
             curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg
@@ -72,14 +76,21 @@ jobs:
         run: npm run install
         if: ${{ steps.cache-npm.outputs.cache-hit != 'true' }}
 
-      - name: 生成二维码图片与HTML登录页
+      - name: 生成或载入二维码密钥
         id: gen
-        run: node qrcodeLogin.js gen
         env:
           NUMBER: ${{ github.event.inputs.number }}
+          QRKEYS_B64: ${{ github.event.inputs.qrkeys_b64 }}
+        run: |
+          if [ -n "$QRKEYS_B64" ]; then
+            echo "$QRKEYS_B64" | base64 -d > qrkeys.json
+            echo "已载入入账中间层预生成的二维码密钥（跳过本地申请）"
+          else
+            node qrcodeLogin.js gen
+          fi
 
       - name: 上报二维码到入账中间层
-        if: ${{ always() && steps.gen.outcome == 'success' }}
+        if: ${{ always() && steps.gen.outcome == 'success' && github.event.inputs.qrkeys_b64 == '' }}
         env:
           KG_CALLBACK_TOKEN: ${{ secrets.KG_CALLBACK_TOKEN }}
         run: |
@@ -88,7 +99,7 @@ jobs:
 
       - name: 发布二维码图片直链（👈 点击即可查看，无需下载解压）
         id: publish
-        if: ${{ always() && steps.gen.outcome == 'success' && github.event.inputs.publish != '否' }}
+        if: ${{ always() && steps.gen.outcome == 'success' && github.event.inputs.publish != '否' && github.event.inputs.qrkeys_b64 == '' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -123,7 +134,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 上传二维码 HTML 页面（兜底备份）
-        if: ${{ always() && steps.gen.outcome == 'success' && steps.publish.outcome != 'success' && github.event.inputs.publish != '否' }}
+        if: ${{ always() && steps.gen.outcome == 'success' && steps.publish.outcome != 'success' && github.event.inputs.publish != '否' && github.event.inputs.qrkeys_b64 == '' }}
         uses: actions/upload-artifact@v6
         with:
           name: 二维码HTML
@@ -168,7 +179,7 @@ jobs:
             && echo "✅ 已删除远程 Tag: $TAG" || echo "ℹ️ 远程 Tag $TAG 不存在或已清理"
 
       - name: 清理旧的二维码 Release 与 Tag
-        if: ${{ always() && github.event.inputs.publish != '否' }}
+        if: ${{ always() && github.event.inputs.publish != '否' && github.event.inputs.qrkeys_b64 == '' }}
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
